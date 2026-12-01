@@ -1,5 +1,5 @@
 import streamlit as st
-import streamlit.components.v1 as components
+import streamlit.components.v1 as 
 import pandas as pd
 import plotly.graph_objects as go
 import requests, hashlib, urllib.parse, json, time
