@@ -1,0 +1,503 @@
+import streamlit as st
+import streamlit.components.v1 as components
+import pandas as pd
+import plotly.graph_objects as go
+import requests, hashlib, urllib.parse, json, time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+st.set_page_config(page_title='Chandrakala Karthikeyan - Pro Intraday Dashboard', layout='wide')
+st.markdown('<h1 style="color:#00E676;">சந்திரகலா கார்த்திகேயன் - Live Intraday Master Dashboard</h1>', unsafe_allow_html=True)
+
+# IST Current Time Helper (UTC + 5:30)
+def get_ist_now():
+    return datetime.utcnow() + timedelta(hours=5, minutes=30)
+
+ist_now = get_ist_now()
+now_t = ist_now.time()
+td = ist_now.strftime('%Y-%m-%d')
+
+BASE_DIR = Path(__file__).parent
+TF = BASE_DIR / 'fyers_token.json'
+LOG_FILE = BASE_DIR / 'signal_history.csv'
+sd = json.loads(TF.read_text()) if TF.exists() else {}
+
+st.sidebar.header('Fyers API v3 Connection')
+cid = st.sidebar.text_input('App ID', value=sd.get('client_id', '46Y6E00NNV-100'))
+skey = st.sidebar.text_input('Secret Key', type='password', value=sd.get('secret_key', ''))
+ruri = st.sidebar.text_input('Redirect URI', value='https://trade.fyers.in/api-login/redirect-uri/index.html')
+
+if sd.get('access_token') and sd.get('date') == td:
+    st.session_state['access_token'] = sd['access_token']
+
+if cid and skey:
+    lurl = f"https://api-t1.fyers.in/api/v3/generate-authcode?client_id={cid}&redirect_uri={urllib.parse.quote(ruri, safe='')}&response_type=code&state=ck"
+    st.sidebar.markdown(f"**[1. Fyers Login Link]({lurl})**")
+    ac = st.sidebar.text_input('2. Paste Auth Code', type='password')
+    if st.sidebar.button('Generate Access Token'):
+        ah = hashlib.sha256(f"{cid.strip()}:{skey.strip()}".encode()).hexdigest()
+        res = requests.post('https://api-t1.fyers.in/api/v3/validate-authcode', json={'grant_type':'authorization_code','appIdHash':ah,'code':ac.strip()}).json()
+        if 'access_token' in res:
+            st.session_state['access_token'] = res['access_token']
+            TF.write_text(json.dumps({'client_id':cid.strip(),'secret_key':skey.strip(),'access_token':res['access_token'],'date':td}))
+            st.sidebar.success('Connected & Auto-Saved!')
+        else:
+            st.sidebar.error(str(res))
+
+st.sidebar.markdown('---')
+st.sidebar.subheader('Capital & Risk Settings')
+capital_amt = st.sidebar.number_input('Trading Capital (Rs.)', 5000, 500000, 20000, 1000)
+lev_mult = st.sidebar.number_input('Intraday Leverage (x)', 1, 10, 5, 1)
+risk = st.sidebar.number_input('Max Risk / Trade (Rs.)', 100, 100000, 1000, 100)
+max_cap_pct = st.sidebar.slider('Max Candle SL Cap (%)', 0.20, 1.50, 0.60, 0.05)
+next_cpr_max_pct = st.sidebar.slider('Next Day Narrow CPR Max Width (%)', 0.05, 0.30, 0.10, 0.01)
+
+st.sidebar.markdown('---')
+fut_exp = st.sidebar.text_input('Futures Expiry', value='26DECFUT')
+start_hhmm = st.sidebar.selectbox('Signal Start Time', ['09:20', '09:15', '09:30'], index=0)
+end_hhmm = st.sidebar.selectbox('Signal End Time', ['14:30', '15:00'], index=0)
+req_sec = st.sidebar.checkbox('Strict Nifty & Sector Filter', value=True)
+snd_on = st.sidebar.checkbox('Sound Alert on Signal', value=True)
+test_mode = st.sidebar.checkbox('Test Mode (Anytime Signal Preview)', value=False)
+
+refresh_opt = st.sidebar.selectbox(
+    'Refresh Interval',
+    ['Off (Manual)', '1 Minute (60s)', '3 Minutes (180s)', '5 Minutes (300s)'],
+    index=2
+)
+
+t_start = datetime.strptime(start_hhmm, '%H:%M').time()
+t_end = datetime.strptime(end_hhmm, '%H:%M').time()
+in_win = (now_t >= t_start) and (now_t <= t_end)
+win_txt = f"ACTIVE ({start_hhmm} - {end_hhmm} IST)" if in_win else f"CLOSED (Signal Window: {start_hhmm} - {end_hhmm} IST)"
+st.markdown(f"**Rules:** KGS Narrow CPR + Camarilla R3/S3 | **Confirmed 5m Close** + 20/50/200 SMA & RSI | **20 SMA Exit + {max_cap_pct:.2f}% Cap** | **1:2 RR** | `{win_txt}`")
+
+SECTORS = {
+    'NIFTY 50': 'NSE:NIFTY50-INDEX', 'BANK': 'NSE:NIFTYBANK-INDEX',
+    'IT': 'NSE:NIFTYIT-INDEX', 'AUTO': 'NSE:NIFTYAUTO-INDEX',
+    'PHARMA': 'NSE:NIFTYPHARMA-INDEX', 'METAL': 'NSE:NIFTYMETAL-INDEX',
+    'ENERGY': 'NSE:NIFTYENERGY-INDEX', 'FMCG': 'NSE:NIFTYFMCG-INDEX',
+    'FINANCE': 'NSE:FINNIFTY-INDEX', 'INFRA': 'NSE:NIFTYINFRA-INDEX'
+}
+
+WL = [
+    ('RELIANCE','ENERGY'), ('ONGC','ENERGY'), ('NTPC','ENERGY'), ('POWERGRID','ENERGY'),
+    ('HDFCBANK','BANK'), ('ICICIBANK','BANK'), ('SBIN','BANK'), ('AXISBANK','BANK'), ('KOTAKBANK','BANK'), ('INDUSINDBK','BANK'),
+    ('INFY','IT'), ('TCS','IT'), ('HCLTECH','IT'), ('WIPRO','IT'), ('TECHM','IT'),
+    ('TATAMOTORS','AUTO'), ('M&M','AUTO'), ('MARUTI','AUTO'), ('BAJAJ-AUTO','AUTO'),
+    ('SUNPHARMA','PHARMA'), ('CIPLA','PHARMA'), ('DRREDDY','PHARMA'),
+    ('TATASTEEL','METAL'), ('HINDALCO','METAL'), ('JINDALSTEL','METAL'),
+    ('LT','INFRA'), ('HAL','INFRA'), ('BEL','INFRA'), ('BHEL','INFRA'), ('DLF','INFRA'),
+    ('BAJFINANCE','FINANCE'), ('BAJAJFINSV','FINANCE'), ('ITC','FMCG'), ('HINDUNILVR','FMCG'), ('BHARTIARTL','NIFTY 50')
+]
+
+def clr(v):
+    s = str(v)
+    if s in ['BUY READY', 'Long Buildup', 'Short Covering', 'Aligned Bullish', 'WIN']:
+        return 'background-color:#1B5E20;color:#FFF;font-weight:bold'
+    if s in ['SELL READY', 'Short Buildup', 'Long Unwinding', 'Aligned Bearish', 'FAIL']:
+        return 'background-color:#B71C1C;color:#FFF;font-weight:bold'
+    if s == 'Narrow':
+        return 'background-color:#F57F17;color:#000;font-weight:bold'
+    return ''
+
+def calc_charges(entry_px, exit_px, qty):
+    # Approximate Fyers/Zerodha Intraday MIS charges: ₹40 flat brokerage + ~0.028% STT/txn/stamp/GST
+    if qty <= 0:
+        return 0.0
+    turnover = (entry_px + exit_px) * qty
+    est_chg = 40.0 + (turnover * 0.00028)
+    return round(est_chg, 2)
+
+def evaluate_trade_detail(row, day_candles_df):
+    en, tg, sig = float(row['entry']), float(row['target']), row['signal']
+    qty = int(row.get('qty', 0))
+    cap_limit_px = max_cap_pct / 100.0
+
+    if day_candles_df is None or day_candles_df.empty or qty <= 0:
+        return {'status': 'OPEN', 'exit_price': en, 'exit_time': row['time'], 'reason': 'Active', 'gross_pnl': 0.0, 'charges': 0.0, 'net_pnl': 0.0}
+
+    try:
+        sig_dt = datetime.strptime(f"{row['date']} {row['time']}", '%Y-%m-%d %H:%M')
+    except Exception:
+        return {'status': 'OPEN', 'exit_price': en, 'exit_time': row['time'], 'reason': 'Active', 'gross_pnl': 0.0, 'charges': 0.0, 'net_pnl': 0.0}
+
+    sub = day_candles_df[day_candles_df['dt'] >= sig_dt]
+    if sub.empty:
+        return {'status': 'OPEN', 'exit_price': en, 'exit_time': row['time'], 'reason': 'Active', 'gross_pnl': 0.0, 'charges': 0.0, 'net_pnl': 0.0}
+
+    for _, c in sub.iterrows():
+        hi, lo, cl = float(c['h']), float(c['l']), float(c['c'])
+        s20_v = float(c['s20']) if pd.notna(c.get('s20')) else None
+        t_str = c['dt'].strftime('%H:%M')
+
+        if sig == 'BUY READY':
+            cap_sl_px = round(en * (1.0 - cap_limit_px), 2)
+            # Check Max Candle Cap breach first
+            if lo <= cap_sl_px:
+                gross = (cap_sl_px - en) * qty
+                chg = calc_charges(en, cap_sl_px, qty)
+                return {'status': 'FAIL', 'exit_price': cap_sl_px, 'exit_time': t_str, 'reason': f'Max Cap ({max_cap_pct:.2f}%)', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+            # Check 1:2 Target
+            if hi >= tg:
+                gross = (tg - en) * qty
+                chg = calc_charges(en, tg, qty)
+                return {'status': 'WIN', 'exit_price': tg, 'exit_time': t_str, 'reason': '1:2 Target Hit', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+            # Check 20 SMA Close Exit
+            if s20_v is not None and cl < s20_v:
+                ex_px = max(round(cl, 2), cap_sl_px)
+                gross = (ex_px - en) * qty
+                chg = calc_charges(en, ex_px, qty)
+                st_lbl = 'WIN' if gross > 0 else 'FAIL'
+                return {'status': st_lbl, 'exit_price': ex_px, 'exit_time': t_str, 'reason': '20 SMA Close Exit', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+
+        elif sig == 'SELL READY':
+            cap_sl_px = round(en * (1.0 + cap_limit_px), 2)
+            if hi >= cap_sl_px:
+                gross = (en - cap_sl_px) * qty
+                chg = calc_charges(en, cap_sl_px, qty)
+                return {'status': 'FAIL', 'exit_price': cap_sl_px, 'exit_time': t_str, 'reason': f'Max Cap ({max_cap_pct:.2f}%)', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+            if lo <= tg:
+                gross = (en - tg) * qty
+                chg = calc_charges(en, tg, qty)
+                return {'status': 'WIN', 'exit_price': tg, 'exit_time': t_str, 'reason': '1:2 Target Hit', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+            if s20_v is not None and cl > s20_v:
+                ex_px = min(round(cl, 2), cap_sl_px)
+                gross = (en - ex_px) * qty
+                chg = calc_charges(en, ex_px, qty)
+                st_lbl = 'WIN' if gross > 0 else 'FAIL'
+                return {'status': st_lbl, 'exit_price': ex_px, 'exit_time': t_str, 'reason': '20 SMA Close Exit', 'gross_pnl': round(gross, 2), 'charges': chg, 'net_pnl': round(gross - chg, 2)}
+
+    return {'status': 'OPEN', 'exit_price': en, 'exit_time': row['time'], 'reason': 'Open Trade', 'gross_pnl': 0.0, 'charges': 0.0, 'net_pnl': 0.0}
+
+def load_history():
+    if LOG_FILE.exists():
+        try:
+            hdf = pd.read_csv(LOG_FILE)
+            return hdf[hdf['date'] == td].copy()
+        except Exception:
+            return pd.DataFrame()
+    return pd.DataFrame()
+
+def clear_today_history():
+    if LOG_FILE.exists():
+        try:
+            old_df = pd.read_csv(LOG_FILE)
+            kept = old_df[old_df['date'] != td]
+            kept.to_csv(LOG_FILE, index=False)
+        except Exception:
+            pass
+
+def save_signal_row(rec):
+    new_df = pd.DataFrame([rec])
+    if LOG_FILE.exists():
+        try:
+            old_df = pd.read_csv(LOG_FILE)
+            key_cols = ['date', 'time', 'stock', 'signal', 'entry']
+            combined = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=key_cols, keep='last')
+            combined.to_csv(LOG_FILE, index=False)
+            return
+        except Exception:
+            pass
+    new_df.to_csv(LOG_FILE, index=False)
+
+if 'access_token' in st.session_state and cid:
+    st.sidebar.success('Fyers Connected (Auto-Saved)!')
+    if st.button('Refresh Live Market Data'):
+        st.rerun()
+
+    h = {'Authorization': f"{cid.strip()}:{st.session_state['access_token']}"}
+    qr_idx = requests.get('https://api-t1.fyers.in/data/quotes', headers=h, params={'symbols':','.join(SECTORS.values())}).json()
+    idx_map = {i['n']: i['v'].get('chp', 0.0) for i in qr_idx.get('d', [])} if qr_idx.get('s')=='ok' else {}
+
+    scols = st.columns(5)
+    for idx_i, (sname, ssym) in enumerate(list(SECTORS.items())[:5]):
+        val = idx_map.get(ssym, 0.0)
+        scols[idx_i].metric(sname, f"{val:+.2f}%", delta=f"{val:+.2f}%")
+
+    qr_eq = requests.get('https://api-t1.fyers.in/data/quotes', headers=h, params={'symbols':','.join([f"NSE:{s}-EQ" for s,_ in WL])}).json()
+    eq_map = {i['n']: i['v'] for i in qr_eq.get('d', [])} if qr_eq.get('s')=='ok' else {}
+
+    qr_fut = requests.get('https://api-t1.fyers.in/data/quotes', headers=h, params={'symbols':','.join([f"NSE:{s}{fut_exp.strip()}" for s,_ in WL])}).json()
+    fut_map = {i['n']: i['v'] for i in qr_fut.get('d', [])} if qr_fut.get('s')=='ok' else {}
+
+    nifty_chp = idx_map.get('NSE:NIFTY50-INDEX', 0.0)
+    rows, next_cpr_rows, chart_cache = [], [], {}
+    mkt_open_live = (now_t >= datetime.strptime('09:15', '%H:%M').time()) and (now_t <= datetime.strptime('15:30', '%H:%M').time())
+    max_buying_power = capital_amt * lev_mult
+
+    with st.spinner('Scanning 35 F&O Stocks (Confirmed 5m Close, KGS CPR, Camarilla & 15m Futures OI)...'):
+        for sb, sec in WL:
+            eq_s, fut_s = f"NSE:{sb}-EQ", f"NSE:{sb}{fut_exp.strip()}"
+            rd = requests.get('https://api-t1.fyers.in/data/history', headers=h, params={'symbol':eq_s,'resolution':'D','date_format':'1','range_from':(ist_now-timedelta(days=10)).strftime('%Y-%m-%d'),'range_to':td,'cont_flag':'1'}).json()
+            r5 = requests.get('https://api-t1.fyers.in/data/history', headers=h, params={'symbol':eq_s,'resolution':'5','date_format':'1','range_from':(ist_now-timedelta(days=7)).strftime('%Y-%m-%d'),'range_to':td,'cont_flag':'1'}).json()
+            r15 = requests.get('https://api-t1.fyers.in/data/history', headers=h, params={'symbol':eq_s,'resolution':'15','date_format':'1','range_from':(ist_now-timedelta(days=10)).strftime('%Y-%m-%d'),'range_to':td,'cont_flag':'1'}).json()
+            rfut = requests.get('https://api-t1.fyers.in/data/history', headers=h, params={'symbol':fut_s,'resolution':'5','date_format':'1','range_from':(ist_now-timedelta(days=3)).strftime('%Y-%m-%d'),'range_to':td,'cont_flag':'1','oi_flag':'1'}).json()
+            time.sleep(0.12)
+
+            if rd.get('s')=='ok' and len(rd.get('candles',[]))>=2 and r5.get('s')=='ok' and len(r5.get('candles',[]))>=202:
+                d_candles = pd.DataFrame(rd['candles'], columns=['e','o','h','l','c','v'])
+                pv = d_candles.iloc[-2]
+                piv = (pv['h']+pv['l']+pv['c'])/3
+                bc = (pv['h']+pv['l'])/2
+                tc = (piv-bc)+piv
+                ctop, cbot = max(tc,bc), min(tc,bc)
+                cw = (abs(tc-bc)/piv)*100
+                ct = 'Narrow' if cw<=0.35 else ('Normal' if cw<=0.60 else 'Wide')
+
+                # Next Day CPR calculation from latest available daily bar
+                ld_bar = d_candles.iloc[-1]
+                n_piv = (ld_bar['h'] + ld_bar['l'] + ld_bar['c']) / 3
+                n_bc = (ld_bar['h'] + ld_bar['l']) / 2
+                n_tc = (n_piv - n_bc) + n_piv
+                n_top, n_bot = max(n_tc, n_bc), min(n_tc, n_bc)
+                n_rng = round(ld_bar['h'] - ld_bar['l'], 2)
+                n_w_pct = round((abs(n_tc - n_bc) / n_piv) * 100, 2) if n_piv else 99.0
+
+                rng = pv['h'] - pv['l']
+                cam_r3 = round(pv['c'] + (rng * 1.1 / 4), 2)
+                cam_s3 = round(pv['c'] - (rng * 1.1 / 4), 2)
+
+                df = pd.DataFrame(r5['candles'],columns=['e','o','h','l','c','v'])
+                df['dt'] = pd.to_datetime(df['e'], unit='s') + pd.Timedelta(hours=5, minutes=30)
+                df['s20'] = df['c'].rolling(20).mean()
+                df['s50'] = df['c'].rolling(50).mean()
+                df['s200'] = df['c'].rolling(200).mean()
+
+                latest_day = df['dt'].dt.date.max()
+                day_df = df[df['dt'].dt.date == latest_day].copy()
+                chart_cache[sb] = {'df': day_df, 'ctop': ctop, 'cbot': cbot, 'r3': cam_r3, 's3': cam_s3, 'day_str': str(latest_day)}
+
+                c_idx = -2 if mkt_open_live else -1
+                cc = float(df.iloc[c_idx]['c'])
+                closed_time_str = df.iloc[c_idx]['dt'].strftime('%H:%M')
+                s20, s50, s200 = float(df['s20'].iloc[c_idx]), float(df['s50'].iloc[c_idx]), float(df['s200'].iloc[c_idx])
+
+                m15_b, m15_s = True, True
+                if r15.get('s')=='ok' and len(r15.get('candles',[]))>=50:
+                    df15 = pd.DataFrame(r15['candles'],columns=['e','o','h','l','c','v'])
+                    m15_b = (cc > df15['c'].rolling(20).mean().iloc[-1]) and (cc > df15['c'].rolling(50).mean().iloc[-1])
+                    m15_s = (cc < df15['c'].rolling(20).mean().iloc[-1]) and (cc < df15['c'].rolling(50).mean().iloc[-1])
+
+                if cc>s20 and cc>s50 and cc>s200 and cc>ctop and m15_b: tr = 'Aligned Bullish'
+                elif cc<s20 and cc<s50 and cc<s200 and cc<cbot and m15_s: tr = 'Aligned Bearish'
+                else: tr = 'Mixed / Inside'
+
+                dl = df['c'].diff()
+                gn, ls = dl.where(dl>0,0).rolling(14).mean().iloc[c_idx], (-dl.where(dl<0,0)).rolling(14).mean().iloc[c_idx]
+                rsi = round(100-(100/(1+(gn/ls))),1) if ls!=0 else 50.0
+
+                chp = eq_map.get(eq_s, {}).get('chp', 0.0)
+                fq = fut_map.get(fut_s, {})
+                foi, fpdoi = fq.get('oi', 0), fq.get('prev_day_oi', 0)
+                day_oi_pct = round(((foi - fpdoi) / fpdoi) * 100, 1) if fpdoi else 0.0
+
+                oi_15m_pct, oi_15m_sig = 0.0, 'Neutral'
+                if rfut.get('s')=='ok' and len(rfut.get('candles',[]))>=5 and len(rfut['candles'][-1])>=7:
+                    fc = rfut['candles']
+                    f_end = -2 if mkt_open_live else -1
+                    p_now, p_15m = fc[f_end][4], fc[f_end - 3][4]
+                    oi_now, oi_15m = fc[f_end][6], fc[f_end - 3][6]
+                    if oi_15m > 0:
+                        oi_15m_pct = round(((oi_now - oi_15m) / oi_15m) * 100, 2)
+                        p_diff, oi_diff = p_now - p_15m, oi_now - oi_15m
+                        if p_diff > 0 and oi_diff > 0: oi_15m_sig = 'Long Buildup'
+                        elif p_diff > 0 and oi_diff < 0: oi_15m_sig = 'Short Covering'
+                        elif p_diff < 0 and oi_diff > 0: oi_15m_sig = 'Short Buildup'
+                        elif p_diff < 0 and oi_diff < 0: oi_15m_sig = 'Long Unwinding'
+
+                sec_chp = idx_map.get(SECTORS.get(sec, 'NSE:NIFTY50-INDEX'), 0.0)
+                bull_m = (nifty_chp > 0 and sec_chp > 0) if req_sec else True
+                bear_m = (nifty_chp < 0 and sec_chp < 0) if req_sec else True
+
+                if tr == 'Aligned Bullish':
+                    en, sl = round(max(ctop, cam_r3)*1.001, 2), round(cbot*0.999, 2)
+                    rk = max(en - sl, 0.5)
+                    tg = round(en + 2*rk, 2)
+                    qty_risk = int(risk // rk)
+                    qty_cap = int(max_buying_power // max(en, 1.0))
+                    qt = max(min(qty_risk, qty_cap), 1)
+                elif tr == 'Aligned Bearish':
+                    en, sl = round(min(cbot, cam_s3)*0.999, 2), round(ctop*1.001, 2)
+                    rk = max(sl - en, 0.5)
+                    tg = round(en - 2*rk, 2)
+                    qty_risk = int(risk // rk)
+                    qty_cap = int(max_buying_power // max(en, 1.0))
+                    qt = max(min(qty_risk, qty_cap), 1)
+                else:
+                    en, sl, tg, qt = 0.0, 0.0, 0.0, 0
+
+                if test_mode:
+                    if ct=='Narrow' and tr=='Aligned Bullish':
+                        sig = 'BUY READY'
+                    elif ct=='Narrow' and tr=='Aligned Bearish':
+                        sig = 'SELL READY'
+                    else:
+                        sig = 'WATCH'
+                else:
+                    if ct=='Narrow' and tr=='Aligned Bullish' and rsi>55 and chp>0 and bull_m and oi_15m_sig in ['Long Buildup','Short Covering']:
+                        sig = 'BUY READY'
+                    elif ct=='Narrow' and tr=='Aligned Bearish' and rsi<45 and chp<0 and bear_m and oi_15m_sig in ['Short Buildup','Long Unwinding']:
+                        sig = 'SELL READY'
+                    else:
+                        sig = 'WATCH'
+
+                sig_time_str = closed_time_str if mkt_open_live else ist_now.strftime('%H:%M')
+
+                # Sequential Trade Guard: Only log new signal if no OPEN trade exists for this stock (and same signal type)
+                if sig in ['BUY READY', 'SELL READY'] and (in_win or test_mode):
+                    cur_hist = load_history()
+                    has_open = False
+                    if not cur_hist.empty:
+                        for _, hr in cur_hist[cur_hist['stock'] == sb].iterrows():
+                            ev = evaluate_trade_detail(hr, day_df)
+                            if ev['status'] == 'OPEN':
+                                has_open = True
+                                break
+                    if not has_open:
+                        save_signal_row({
+                            'date': td,
+                            'time': sig_time_str,
+                            'stock': sb,
+                            'signal': sig,
+                            'entry': en,
+                            'sl': sl,
+                            'target': tg,
+                            'qty': qt
+                        })
+
+                rows.append({'Stock':sb,'Sector':sec,'5m Close':round(cc,2),'Candle':closed_time_str,'Day %':round(chp,2),'15m OI Signal':oi_15m_sig,'15m OI %':oi_15m_pct,'Day OI %':day_oi_pct,'CPR %':round(cw,2),'CPR':ct,'R3':cam_r3,'S3':cam_s3,'Trend':tr,'5m RSI':rsi,'Entry':en,'SL':sl,'Target':tg,'Qty':qt,'Signal':sig})
+                next_cpr_rows.append({'Stock':sb,'LTP':round(float(ld_bar['c']),2),'Range':n_rng,'TC':round(n_top,2),'Pivot':round(n_piv,2),'BC':round(n_bot,2),'Width %':n_w_pct})
+
+    if rows:
+        df = pd.DataFrame(rows)
+        act_cnt = len(df[df['Signal'].isin(['BUY READY','SELL READY'])])
+        c1, c2, c3 = st.columns(3)
+        c1.metric('Scanned (35 F&O)', len(df))
+        c2.metric('Narrow CPR', len(df[df['CPR']=='Narrow']))
+        c3.metric('Actionable Signals', act_cnt)
+
+        if act_cnt > 0 and snd_on and in_win:
+            components.html("<script>const ctx=new(window.AudioContext||window.webkitAudioContext)();const o=ctx.createOscillator();o.type='sine';o.frequency.setValueAtTime(880,ctx.currentTime);o.connect(ctx.destination);o.start();o.stop(ctx.currentTime+0.35);</script>", height=0)
+
+        fcol1, fcol2 = st.columns(2)
+        only_cpr = fcol1.checkbox('Only Narrow CPR', True)
+        only_ready = fcol2.checkbox('Only BUY / SELL READY', False)
+
+        if only_cpr:
+            df = df[df['CPR']=='Narrow']
+        if only_ready:
+            df = df[df['Signal'].isin(['BUY READY','SELL READY'])]
+
+        fmt = {'5m Close':'{:.2f}','Day %':'{:+.2f}','15m OI %':'{:+.2f}%','Day OI %':'{:+.1f}%','CPR %':'{:.2f}','R3':'{:.2f}','S3':'{:.2f}','5m RSI':'{:.1f}','Entry':'{:.2f}','SL':'{:.2f}','Target':'{:.2f}'}
+        st.dataframe(df.style.format(fmt).map(clr, subset=['Signal','15m OI Signal','CPR','Trend']), width='stretch', hide_index=True)
+
+        st.markdown('---')
+        st.subheader('5-Minute Intraday Chart (KGS CPR + Camarilla R3/S3 + 20/50/200 SMA)')
+        sel_stk = st.selectbox('Select Stock for 5m Chart', list(chart_cache.keys()))
+        if sel_stk in chart_cache:
+            cd = chart_cache[sel_stk]
+            cdf = cd['df']
+            fig = go.Figure(data=[go.Candlestick(x=cdf['dt'], open=cdf['o'], high=cdf['h'], low=cdf['l'], close=cdf['c'], name=sel_stk)])
+            fig.add_trace(go.Scatter(x=cdf['dt'], y=cdf['s20'], line=dict(color='#00E676', width=1.4), name='20 SMA'))
+            fig.add_trace(go.Scatter(x=cdf['dt'], y=cdf['s50'], line=dict(color='#29B6F6', width=1.4), name='50 SMA'))
+            fig.add_trace(go.Scatter(x=cdf['dt'], y=cdf['s200'], line=dict(color='#FF5252', width=1.6), name='200 SMA'))
+            fig.add_hline(y=cd['ctop'], line_dash='dash', line_color='#FFD600', annotation_text='CPR Top')
+            fig.add_hline(y=cd['cbot'], line_dash='dash', line_color='#FFD600', annotation_text='CPR Bot')
+            fig.add_hline(y=cd['r3'], line_dash='dot', line_color='#00BFA5', annotation_text='Cam R3')
+            fig.add_hline(y=cd['s3'], line_dash='dot', line_color='#FF6E40', annotation_text='Cam S3')
+            fig.update_layout(title=f"{sel_stk} - 5m Intraday ({cd['day_str']})", height=500, template='plotly_dark', xaxis_rangeslider_visible=False, margin=dict(l=10,r=10,t=40,b=10))
+            st.plotly_chart(fig, use_container_width=True)
+
+        hist_df = load_history()
+        st.markdown('---')
+        lh_col1, lh_col2 = st.columns([4, 1])
+        lh_col1.subheader(f'Signal Performance & Win / Fail Summary (Capital: Rs.{capital_amt:,.0f} | {lev_mult}x MIS)')
+        if lh_col2.button('Clear Today Log'):
+            clear_today_history()
+            st.rerun()
+
+        if not hist_df.empty:
+            details = []
+            for _, r in hist_df.iterrows():
+                sc_df = chart_cache.get(r['stock'], {}).get('df')
+                details.append(evaluate_trade_detail(r, sc_df))
+
+            det_df = pd.DataFrame(details)
+            hist_df['Result'] = det_df['status']
+            hist_df['Exit_Price'] = det_df['exit_price']
+            hist_df['Exit_Time'] = det_df['exit_time']
+            hist_df['Exit_Reason'] = det_df['reason']
+            hist_df['Gross_PnL'] = det_df['gross_pnl']
+            hist_df['Charges'] = det_df['charges']
+            hist_df['Net_PnL'] = det_df['net_pnl']
+
+            w_cnt = int((hist_df['Result'] == 'WIN').sum())
+            f_cnt = int((hist_df['Result'] == 'FAIL').sum())
+            closed_cnt = w_cnt + f_cnt
+            win_pct = round((w_cnt / closed_cnt) * 100, 1) if closed_cnt > 0 else 0.0
+
+            tot_gross = round(float(hist_df['Gross_PnL'].sum()), 2)
+            tot_chg = round(float(hist_df['Charges'].sum()), 2)
+            tot_net = round(float(hist_df['Net_PnL'].sum()), 2)
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric('Total Logged', len(hist_df))
+            m2.metric('WIN (Target / 20 SMA)', w_cnt)
+            m3.metric('FAIL (20 SMA / Cap)', f_cnt)
+            m4.metric('Win Percentage', f"{win_pct:.1f}%")
+
+            p1, p2, p3 = st.columns(3)
+            p1.metric('Gross P&L (Rs.)', f"{tot_gross:+.2f}")
+            p2.metric('Est. Brokerage & Taxes', f"-Rs.{tot_chg:.2f}")
+            p3.metric('Est. Net P&L (Rs.)', f"{tot_net:+.2f}", delta=f"{(tot_net/capital_amt)*100:+.2f}% on Cap")
+
+            stk_grp = hist_df.groupby('stock').agg(
+                Signals=('Result', 'count'),
+                WIN=('Result', lambda x: int((x == 'WIN').sum())),
+                FAIL=('Result', lambda x: int((x == 'FAIL').sum())),
+                OPEN=('Result', lambda x: int((x == 'OPEN').sum())),
+                Net_PnL=('Net_PnL', lambda x: round(float(x.sum()), 2))
+            ).reset_index()
+            stk_grp['Win %'] = stk_grp.apply(
+                lambda x: round((x['WIN'] / (x['WIN'] + x['FAIL'])) * 100, 1) if (x['WIN'] + x['FAIL']) > 0 else 0.0,
+                axis=1
+            )
+            st.dataframe(stk_grp.style.format({'Win %': '{:.1f}%', 'Net_PnL': '{:+.2f}'}), width='stretch', hide_index=True)
+
+            for _, r in hist_df.iloc[::-1].iterrows():
+                line_txt = f"{r['time']} | {r['stock']} | {r['signal']} | Entry: {r['entry']} | Exit: {r['Exit_Price']} ({r['Exit_Time']} - {r['Exit_Reason']}) | Qty: {r['qty']} | Net P&L: Rs.{r['Net_PnL']:+.2f} | {r['Result']}"
+                if r['Result'] == 'WIN':
+                    st.success(line_txt)
+                elif r['Result'] == 'FAIL':
+                    st.error(line_txt)
+                else:
+                    st.info(line_txt)
+        else:
+            st.info(f'No signals logged yet for today ({start_hhmm} - {end_hhmm} IST).')
+
+        # Next Day Narrow CPR Scanner (Evening / Anytime View)
+        st.markdown('---')
+        st.subheader(f'Next Day Narrow CPR Scanner (Width % <= {next_cpr_max_pct:.2f}%)')
+        if next_cpr_rows:
+            nc_df = pd.DataFrame(next_cpr_rows)
+            nc_narrow = nc_df[nc_df['Width %'] <= next_cpr_max_pct].sort_values('Width %')
+            if not nc_narrow.empty:
+                st.dataframe(
+                    nc_narrow.style.format({'LTP': '{:.2f}', 'Range': '{:.2f}', 'TC': '{:.2f}', 'Pivot': '{:.2f}', 'BC': '{:.2f}', 'Width %': '{:.2f}%'}),
+                    width='stretch',
+                    hide_index=True
+                )
+            else:
+                st.info(f"No stocks with Next Day CPR Width <= {next_cpr_max_pct:.2f}% right now. Adjust threshold in sidebar if needed.")
+
+    sec_map_sleep = {
+        'Off (Manual)': 0,
+        '1 Minute (60s)': 60,
+        '3 Minutes (180s)': 180,
+        '5 Minutes (300s)': 300
+    }
+    slp_sec = sec_map_sleep.get(refresh_opt, 0)
+    if slp_sec > 0:
+        time.sleep(slp_sec)
+        st.rerun()
