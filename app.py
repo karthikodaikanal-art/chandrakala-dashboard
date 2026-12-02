@@ -86,33 +86,7 @@ def get_fyers_client():
   client_id = "46Y6EOONNV-100"
   access_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhcHBfaWQiOiI0Nlk2RU8wTk5WIiwidXVpZCI6Ijk5ZTBkZWJiZjU4MTRmYWM5OGQ0MjQxZjdlMGYzYTUyIiwiaXBBZGRyIjoiIiwibm9uY2UiOiIiLCJzY29wZSI6IiIsImRpc3BsYXlfbmFtZSI6IkZBTDM1MzAzIiwib21zIjoiSzEiLCJoc21fa2V5IjoiNzhhYTUyMGQ3MzkzY2M4NWVlNThmNzBjOGE2OGRiNjNmOWFhMmVkNjc1NWFiYTM4M2IxMjYzMDIiLCJpc0RkcGlFbmFibGVkIjoiTiIsImlzTXRmRW5hYmxlZCI6IlkiLCJhdWQiOiJbXCJkOjFcIixcImQ6MlwiLFwieDowXCIsXCJ4OjFcIl0iLCJleHAiOjE3OTYyMjEyNTIsImlhdCI6MTc5NjE5MTI1MiwiaXNzIjoiYXBpLmxvZ2luLmZ5ZXJzLmluIiwibmJmIjoxNzk2MTkxMjUyLCJzdWIiOiJhdXRoX2NvZGUifQ.gk915e5AYMnemDIvHsajir4ck2ajZoIIXwukEcMG0Uk"
 
-  if client_id and access_token and not access_token.startswith("உங்கள்_"):
-    try:
-      return fyersModel.FyersModel(
-          client_id=client_id,
-          is_async=False,
-          token=access_token,
-          log_path="",
-      )
-    except Exception:
-      return None
-  return None
-
-    if not FYERS_AVAILABLE:
-        return None
-    client_id = None
-    access_token = None
-
-    try:
-        if "fyers" in st.secrets:
-            client_id = st.secrets["fyers"].get("client_id")
-            access_token = st.secrets["fyers"].get("access_token")
-    except Exception:
-        pass
-
-    for cfg_file in ("fyers_config.json", "fyers_token.json"):
-        if (not client_id or not access_token) and os.path.exists(cfg_file):
-            try:
+  
                 with open(cfg_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 client_id = client_id or data.get("client_id") or data.get("app_id")
