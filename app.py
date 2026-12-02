@@ -31,7 +31,6 @@ MAX_SL_PCT = 0.006          # 0.60% Max Candle SL Cap
 MAX_DIST_20SMA_PCT = 0.30   # 20 SMA-விலிருந்து அதிகபட்சம் 0.30% தூரத்திற்குள் மட்டுமே READY சிக்னல்
 S1_BUFFER_PCT = 0.0005      # S1 / R1 Guard-க்கு 0.05% சிறிய buffer
 NARROW_CPR_LIMIT = 0.35
-
 WATCHLIST = 
     ("NSE:HDFCBANK-EQ", "HDFCBANK", "BANK", "NSE:HDFCBANK26DECFUT"),
     ("NSE:ICICIBANK-EQ", "ICICIBANK", "BANK", "NSE:ICICIBANK26DECFUT"),
