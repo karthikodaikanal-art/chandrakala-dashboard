@@ -73,7 +73,7 @@ SECTOR_INDICES = {
     "BANK": "NSE:NIFTYBANK-INDEX",
     "IT": "NSE:NIFTYIT-INDEX",
     "AUTO": "NSE:NIFTYAUTO-INDEX",
-    "PHARMA": "NSE:NIFTYPHARMA-INDEX",
+    "PHARMA": "NSE:NIFTYPHARMA-INDEX",}
 def get_fyers_client():
     if not FYERS_AVAILABLE:
 return None
