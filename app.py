@@ -89,7 +89,7 @@ if client_id and access_token and not access_token.startswith("உங்கள�
             )
         except Exception:
             return None
-    return None
+            return None
    
 
 def compute_rsi(series: pd.Series, period: int = 14) -> pd.Series:
