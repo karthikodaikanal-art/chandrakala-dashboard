@@ -86,7 +86,6 @@ def get_fyers_client():
   client_id = "46Y6EOONNV-100"
   access_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhcHBfaWQiOiI0Nlk2RU8wTk5WIiwidXVpZCI6Ijk5ZTBkZWJiZjU4MTRmYWM5OGQ0MjQxZjdlMGYzYTUyIiwiaXBBZGRyIjoiIiwibm9uY2UiOiIiLCJzY29wZSI6IiIsImRpc3BsYXlfbmFtZSI6IkZBTDM1MzAzIiwib21zIjoiSzEiLCJoc21fa2V5IjoiNzhhYTUyMGQ3MzkzY2M4NWVlNThmNzBjOGE2OGRiNjNmOWFhMmVkNjc1NWFiYTM4M2IxMjYzMDIiLCJpc0RkcGlFbmFibGVkIjoiTiIsImlzTXRmRW5hYmxlZCI6IlkiLCJhdWQiOiJbXCJkOjFcIixcImQ6MlwiLFwieDowXCIsXCJ4OjFcIl0iLCJleHAiOjE3OTYyMjEyNTIsImlhdCI6MTc5NjE5MTI1MiwiaXNzIjoiYXBpLmxvZ2luLmZ5ZXJzLmluIiwibmJmIjoxNzk2MTkxMjUyLCJzdWIiOiJhdXRoX2NvZGUifQ.gk915e5AYMnemDIvHsajir4ck2ajZoIIXwukEcMG0Uk"
 if client_id and access_token and not access_token.startswith("உங்கள்_"):
-   
 def get_fyers_client():
     if not FYERS_AVAILABLE:
         return None
@@ -105,12 +104,7 @@ def get_fyers_client():
         except Exception:
             return None
     return None
-
-  
-
-  
-              
-
+   
 
 def compute_rsi(series: pd.Series, period: int = 14) -> pd.Series:
     delta = series.diff()
